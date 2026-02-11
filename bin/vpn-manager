@@ -1,0 +1,98 @@
+#!/bin/bash
+# Simple WireGuard VPN manager using Walker dmenu
+
+walker_menu() {
+  local prompt="$1"
+  local options="$2"
+  echo -e "$options" | omarchy-launch-walker --dmenu --width 300 --minheight 1 --maxheight 300 -p "$prompt" 2>/dev/null
+}
+
+show_status() {
+  local iface="$1"
+  setsid uwsm-app -- xdg-terminal-exec --app-id=org.omarchy.terminal --title="VPN Status" -e bash -c "
+    while true; do
+      clear
+      echo '  WireGuard Status'
+      echo '  ────────────────'
+      echo
+      sudo -n wg show 2>/dev/null
+      echo
+      echo '  Routes'
+      echo '  ──────'
+      ip route show table all 2>/dev/null | grep '$iface'
+      echo
+      echo '  Press q to close'
+      read -t 2 -n 1 key && [[ \"\$key\" == 'q' ]] && break
+    done
+  " &
+}
+
+LAST_FILE="$HOME/.config/vpn-manager/last"
+ACTIVE=$(sudo -n wg show interfaces 2>/dev/null)
+
+# Save active connection as last used
+if [[ -n "$ACTIVE" ]]; then
+  mkdir -p "$(dirname "$LAST_FILE")"
+  echo "$ACTIVE" > "$LAST_FILE"
+fi
+
+LAST=$(cat "$LAST_FILE" 2>/dev/null)
+
+# Top-level menu
+if [[ -n "$ACTIVE" ]]; then
+  options="󰖂  Connected: ${ACTIVE}\n   Disconnect\n   Switch"
+else
+  if [[ -n "$LAST" ]]; then
+    options="   Connect: ${LAST}\n   Switch"
+  else
+    options="   Disconnected\n   Switch"
+  fi
+fi
+
+choice=$(walker_menu "VPN…" "$options")
+[[ -z "$choice" ]] && exit 0
+
+case "$choice" in
+  *"Connected: "*)
+    show_status "$ACTIVE"
+    ;;
+  *"Connect: "*)
+    name="${choice##*Connect: }"
+    sudo -n wg-quick up "$name" 2>/dev/null
+    pkill -RTMIN+9 waybar
+    show_status "$name"
+    ;;
+  *"Disconnect"*)
+    sudo -n wg-quick down "$ACTIVE" 2>/dev/null
+    pkill -RTMIN+9 waybar
+    ;;
+  *"Switch"*)
+    # Build sorted config list, excluding active
+    configs=$(sudo -n /usr/bin/ls /etc/wireguard/ 2>/dev/null \
+      | grep '\.conf$' \
+      | sed 's/\.conf$//' \
+      | grep -v "^${ACTIVE}$" \
+      | sort)
+
+    if [[ -z "$configs" ]]; then
+      exit 0
+    fi
+
+    options=""
+    while IFS= read -r conf; do
+      options+="   ${conf}\n"
+    done <<< "$configs"
+    options="${options%\\n}"
+
+    name=$(walker_menu "Switch…" "$options")
+    [[ -z "$name" ]] && exit 0
+    name="${name#*   }"
+
+    if [[ -n "$ACTIVE" ]]; then
+      sudo -n wg-quick down "$ACTIVE" 2>/dev/null
+    fi
+    sudo -n wg-quick up "$name" 2>/dev/null
+    pkill -RTMIN+9 waybar
+    show_status "$name"
+    ;;
+esac
